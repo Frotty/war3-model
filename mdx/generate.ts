@@ -1,7 +1,7 @@
 import {
     Model, Material, Layer, AnimVector, LineType, TVertexAnim, Geoset, GeosetAnim, Node,
     Bone, Light, Attachment, ParticleEmitter2, ParticleEmitter2FramesFlags, RibbonEmitter, Camera, EventObject,
-    CollisionShape, CollisionShapeType, ParticleEmitter, BindPose, ParticleEmitterPopcorn
+    CollisionShape, CollisionShapeType, ParticleEmitter, BindPose, ParticleEmitterPopcorn, hasUnmaterializedAnimKeys
 } from '../model';
 import { LAYER_TEXTURE_ID_MAP } from '../renderer/util';
 
@@ -93,10 +93,43 @@ class Stream {
 
     public animVector (animVector: AnimVector, type: AnimVectorType): void {
         const isInt = type === AnimVectorType.INT1;
+        const hasTangents = animVector.LineType === LineType.Hermite || animVector.LineType === LineType.Bezier;
+        const flatCount = flatKeyCount(animVector, type);
 
-        this.int32(animVector.Keys.length);
+        this.int32(flatCount ?? animVector.Keys.length);
         this.int32(animVector.LineType);
         this.int32(animVector.GlobalSeqId !== null ? animVector.GlobalSeqId : NONE);
+
+        if (flatCount !== undefined) {
+            const {Frames, Values, InTans, OutTans, VectorSize} = animVector;
+            const view = this.view;
+            let pos = this.pos;
+            if (isInt) {
+                for (let i = 0; i < flatCount; ++i) {
+                    view.setInt32(pos, Frames[i], BIG_ENDIAN);
+                    view.setInt32(pos + 4, Values[i], BIG_ENDIAN);
+                    pos += 8;
+                    if (hasTangents) {
+                        view.setInt32(pos, InTans[i], BIG_ENDIAN);
+                        view.setInt32(pos + 4, OutTans[i], BIG_ENDIAN);
+                        pos += 8;
+                    }
+                }
+            } else {
+                for (let i = 0, start = 0; i < flatCount; ++i, start += VectorSize) {
+                    view.setInt32(pos, Frames[i], BIG_ENDIAN);
+                    pos += 4;
+                    const end = start + VectorSize;
+                    for (let j = start; j < end; ++j, pos += 4) view.setFloat32(pos, Values[j], BIG_ENDIAN);
+                    if (hasTangents) {
+                        for (let j = start; j < end; ++j, pos += 4) view.setFloat32(pos, InTans[j], BIG_ENDIAN);
+                        for (let j = start; j < end; ++j, pos += 4) view.setFloat32(pos, OutTans[j], BIG_ENDIAN);
+                    }
+                }
+            }
+            this.pos = pos;
+            return;
+        }
 
         for (const keyFrame of animVector.Keys) {
             this.int32(keyFrame.Frame);
@@ -105,7 +138,7 @@ class Stream {
             } else {
                 this.float32Array(keyFrame.Vector as Float32Array);
             }
-            if (animVector.LineType === LineType.Hermite || animVector.LineType === LineType.Bezier) {
+            if (hasTangents) {
                 if (isInt) {
                     this.int32Array(keyFrame.InTan as Int32Array);
                     this.int32Array(keyFrame.OutTan as Int32Array);
@@ -147,11 +180,22 @@ const animVectorSize = {
     [AnimVectorType.FLOAT4]: 4
 };
 
+function flatKeyCount (vector: AnimVector, type: AnimVectorType): number | undefined {
+    if (!hasUnmaterializedAnimKeys(vector) || vector.VectorSize !== animVectorSize[type]) return;
+    const count = vector.Frames.length;
+    const components = count * vector.VectorSize;
+    const hasTangents = vector.LineType === LineType.Hermite || vector.LineType === LineType.Bezier;
+    if (vector.Values.length === components && (!vector.InTans && !hasTangents ||
+        vector.InTans?.length === components && vector.OutTans?.length === components)) {
+        return count;
+    }
+}
+
 function byteLengthAnimVector (animVector: AnimVector, type: AnimVectorType): number {
     return 4 /* key count */ +
         4 /* LineType */ +
         4 /* GlobalSeqId */ +
-        animVector.Keys.length * (
+        (flatKeyCount(animVector, type) ?? animVector.Keys.length) * (
             4 /* frame */ +
             4 * animVectorSize[type] *
                 (animVector.LineType === LineType.Hermite || animVector.LineType === LineType.Bezier ? 3 : 1)

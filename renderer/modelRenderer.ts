@@ -123,6 +123,15 @@ function mipLevelCount (width: number, height: number): number {
     return Math.floor(Math.log2(Math.max(width, height))) + 1;
 }
 
+function hasWideSkinIndices (skin: Geoset['SkinWeights']): boolean {
+    if (!skin) return false;
+    for (let i = 0; i < skin.length; i += 8) {
+        if (skin[i] >= MAX_NODES || skin[i + 1] >= MAX_NODES ||
+            skin[i + 2] >= MAX_NODES || skin[i + 3] >= MAX_NODES) return true;
+    }
+    return false;
+}
+
 function isDebugLoggingEnabled (): boolean {
     const runtime = globalThis as typeof globalThis & {
         __WAR3_MODEL_DEBUG?: boolean | string | number;
@@ -634,7 +643,7 @@ export class ModelRenderer {
         }
 
         if (this.isHD && (this.rendererData.nodes.length > MAX_NODES || model.Geosets.some(geoset =>
-            geoset.SkinWeights?.some((id, index) => index % 8 < 4 && id >= MAX_NODES)))) {
+            hasWideSkinIndices(geoset.SkinWeights)))) {
             // ObjectIds may be sparse or wider than the shader's uniform palette.
             // Keep the model/CPU skeleton intact and compact only the uploaded IDs.
             this.model.Geosets.forEach((geoset, index) => {
@@ -1280,8 +1289,12 @@ export class ModelRenderer {
             batch.kind === 'geoset' && this.isGeosetBatchVisible(batch, levelOfDetail)).map(batch => batch.index));
         visibleGeosets.forEach(i => {
             const geoset = this.model.Geosets[i];
+            const visited = new Uint8Array(geoset.Vertices.length / 3);
             for (let j = 0; j < geoset.Faces.length; ++j) {
-                expandBounds(bounds, skinVertex(point, geoset, this.rendererData.nodes, geoset.Faces[j]));
+                const index = geoset.Faces[j];
+                if (visited[index]) continue;
+                visited[index] = 1;
+                expandBounds(bounds, skinVertex(point, geoset, this.rendererData.nodes, index));
             }
         });
         if (includeEffects) {
