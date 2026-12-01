@@ -179,6 +179,15 @@ class AnimVectorImpl implements AnimVector {
         // they have to be rebuilt as views on next read.
         this.keysCache = null;
     }
+
+    public hasUnmaterializedKeys (): boolean {
+        return this.keysCache === null && !Object.prototype.hasOwnProperty.call(this, 'Keys');
+    }
+}
+
+/** @internal The MDX writer can skip key objects unless callers had access to edit them. */
+export function hasUnmaterializedAnimKeys (vector: AnimVector): boolean {
+    return vector instanceof AnimVectorImpl && vector.hasUnmaterializedKeys();
 }
 
 /**

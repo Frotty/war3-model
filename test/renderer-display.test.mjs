@@ -202,6 +202,10 @@ for (let flags = 0; flags < 8; ++flags) {
     const bounds = renderer.getVisibleBounds();
     assert.deepEqual([...bounds.minimum], [-1,-1,-8]);
     assert.deepEqual([...bounds.maximum], [1,1,-2], 'unused outlying vertices do not affect bounds');
+    const faces = model.Geosets[0].Faces;
+    faces.set(faces.subarray(0, 3), 3);
+    assert.deepEqual([...renderer.getVisibleBounds().minimum], [-1,-1,-2],
+        'repeated triangle indices do not affect the bounds or hide later index edits');
     const camera = fitThumbnailCamera(bounds, 300, 100, [0,0,1]);
     assert.throws(() => fitThumbnailCamera({minimum: [0,0,0], maximum: [Infinity,1,1]}, 100, 100), /Invalid/);
     const vp = mat4.mul(mat4.create(), camera.projection, camera.view);

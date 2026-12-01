@@ -7,7 +7,7 @@ import {
 } from '../model';
 import { LAYER_TEXTURE_ID_MAP } from '../renderer/util';
 
-const FLOAT_PRESICION = 6;
+const FLOAT_PRECISION = 6;
 const EPSILON = 1e-6;
 const zeroExtent = new Float32Array(3);
 
@@ -57,10 +57,21 @@ const trailingZeroRegExp = /(\..+?)0+$/;
 const trailingZeroRegExp2 = /\.0+$/;
 const negativeZeroRegExp = /^-0$/;
 function generateNumber (val: number): string {
-    return val.toFixed(FLOAT_PRESICION)
-        .replace(trailingZeroRegExp, '$1')
-        .replace(trailingZeroRegExp2, '')
-        .replace(negativeZeroRegExp, '0');
+    if (Number.isSafeInteger(val)) return String(val);
+
+    const fixed = val.toFixed(FLOAT_PRECISION);
+    if (!fixed.endsWith('0')) return fixed;
+    // Keep the existing spelling for values that toFixed represents in exponent notation.
+    if (fixed.includes('e')) {
+        return fixed.replace(trailingZeroRegExp, '$1')
+            .replace(trailingZeroRegExp2, '')
+            .replace(negativeZeroRegExp, '0');
+    }
+
+    let end = fixed.length;
+    while (fixed[end - 1] === '0') --end;
+    if (fixed[end - 1] === '.') --end;
+    return end === 2 && fixed.startsWith('-0') ? '0' : fixed.slice(0, end);
 }
 
 function generateArray (arr: Float32Array|Int32Array|Uint32Array|Uint8Array|Uint16Array, reverse = false): string {

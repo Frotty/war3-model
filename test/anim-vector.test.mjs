@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseMDX, generateMDX } from '../dist/es/war3-model.mjs';
+import { parseMDX, generateMDX, parseMDL, generateMDL } from '../dist/es/war3-model.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -67,6 +67,46 @@ function collectAnimVectors(model) {
 }
 
 const models = fs.readdirSync(repoRoot).filter(name => /\.mdx$/i.test(name));
+
+const synthetic = `Version { FormatVersion 800, }
+    Model "Test" { BlendTime 150, MinimumExtent { 0, 0, 0 }, MaximumExtent { 1, 1, 1 }, }
+    GlobalSequences 1 { Duration 1000, }
+    Materials 1 { Material { Layer { FilterMode None,
+        TextureID 2 { Hermite, GlobalSeqId 0, 0: 1, InTan -1, OutTan 3, 500: 4, InTan 2, OutTan 5, }
+    } } }
+    Helper "Node" { ObjectId 0,
+        Rotation 1 { Bezier, 0: { 0, 0, 0, 1 }, InTan { -1, 0, 0, 0 }, OutTan { 0, 1, 0, 0 }, }
+        Scaling 0 { Linear, }
+    }
+    PivotPoints 1 { { 0, 0, 0 }, }`;
+
+run('MDX binary tracks match the key object writer and respect caller edits', () => {
+    const pristine = parseMDL(synthetic);
+    const legacy = parseMDL(synthetic);
+    const layer = legacy.Materials[0].Layers[0];
+    const {Keys, LineType, GlobalSeqId} = layer.TextureID;
+    layer.TextureID = {Keys, LineType, GlobalSeqId};
+    assert.deepEqual(generateMDX(pristine), generateMDX(legacy), 'flat and Keys-only writers emit the same bytes');
+
+    const parsed = parseMDX(generateMDX(pristine));
+    const rotation = parsed.Helpers[0].Rotation;
+    rotation.Keys[0].Frame = 20;
+    rotation.Keys[0].Vector = new Float32Array([0, 1, 0, 0]);
+    rotation.Keys[0].OutTan[2] = 0.25;
+    const edited = parseMDX(generateMDX(parsed)).Helpers[0].Rotation;
+    assert.deepEqual([...edited.Frames], [20]);
+    assert.deepEqual([...edited.Values], [0, 1, 0, 0]);
+    assert.deepEqual([...edited.OutTans], [0, 1, 0.25, 0]);
+});
+
+run('MDL formatting preserves integer, rounded, tiny and large values', () => {
+    const parsed = parseMDL(synthetic);
+    parsed.Info.MinimumExtent.set([-0, -0.0000004, 1.2500002]);
+    parsed.Info.MaximumExtent.set([1.1234569, 10000000000, -2.500001]);
+    const text = generateMDL(parsed);
+    assert.match(text, /MinimumExtent \{ 0, 0, 1\.25 \}/);
+    assert.match(text, /MaximumExtent \{ 1\.123457, 10000000000, -2\.500001 \}/);
+});
 
 runWithModels('AnimVector flat storage survives a generateMDX round trip', () => {
     let totalKeyframes = 0;
