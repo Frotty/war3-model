@@ -634,7 +634,8 @@ function parseEventObjects (model: Model, state: State, size: number): void {
 
         const eventTrackCount = state.int32();
         eventObject.EventTrack = new Uint32Array(eventTrackCount);
-        state.int32(); // unused 4-byte?
+        const globalSeqId = state.int32();
+        eventObject.GlobalSeqId = globalSeqId === NONE ? null : globalSeqId;
         for (let i = 0; i < eventTrackCount; ++i) {
             eventObject.EventTrack[i] = state.int32();
         }
@@ -1207,12 +1208,16 @@ export function parse (arrayBuffer: ArrayBuffer): Model {
     while (state.pos + 8 <= state.length) {
         const keyword = state.keyword();
         const size = state.int32();
+        const end = state.pos + size;
+        if (size < 0 || end > state.length) {
+            throw new Error(`Invalid size for MDX chunk ${keyword}`);
+        }
 
         if (keyword in parsers) {
             parsers[keyword](model, state, size);
+            if (state.pos !== end) throw new Error(`Invalid payload length for MDX chunk ${keyword}`);
         } else {
-            // throw new Error('Unknown group ' + keyword);
-            state.pos += size;
+            state.pos = end;
         }
     }
 

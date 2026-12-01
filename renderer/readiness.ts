@@ -11,10 +11,6 @@ export function abortError (): Error {
 
 /** Add cancellation without leaving a timeout or abort listener attached after settlement. */
 export function cancellable<T> (promise: Promise<T>, {signal, timeoutMs}: WaitOptions = {}): Promise<T> {
-    if (signal?.aborted) return Promise.reject(abortError());
-    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
-        return Promise.reject(new Error('timeoutMs must be positive'));
-    }
     return new Promise<T>((resolve, reject) => {
         let timer: ReturnType<typeof setTimeout>;
         const abort = (): void => finish(undefined, abortError(), true);
@@ -23,14 +19,22 @@ export function cancellable<T> (promise: Promise<T>, {signal, timeoutMs}: WaitOp
             signal?.removeEventListener('abort', abort);
             if (failed) reject(error); else resolve(value);
         };
+        // The operation may already be running. Always observe its rejection,
+        // even when the caller's wait cannot begin.
+        promise.then(value => finish(value), error => finish(undefined, error, true));
+        if (signal?.aborted) { reject(abortError()); return; }
+        if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+            reject(new Error('timeoutMs must be positive'));
+            return;
+        }
         signal?.addEventListener('abort', abort, {once: true});
         if (timeoutMs !== undefined) timer = setTimeout(() => finish(undefined, new Error('Rendering timed out'), true), timeoutMs);
-        promise.then(value => finish(value), error => finish(undefined, error, true));
     });
 }
 
 /** A fence waits for submitted work rather than guessing a number of animation frames. */
 export function waitForGL (gl: WebGLRenderingContext | WebGL2RenderingContext, options: WaitOptions = {}): Promise<void> {
+    if (options.signal?.aborted) return Promise.reject(abortError());
     if (gl.isContextLost()) return Promise.reject(new Error('WebGL context was lost'));
     if (!('fenceSync' in gl)) {
         gl.finish();

@@ -16,10 +16,9 @@ function uint32 (view: DataView, offset: number): number {
 
 function bitVal (data: Uint8Array, bitCount: number, index: number): number {
     // only 1, 4 or 8 bits
-    const byte = data[Math.floor(index * bitCount / 8)],
-        valsPerByte = 8 / bitCount;
-
-    return (byte >> (valsPerByte - index % valsPerByte - 1)) & ((1 << bitCount) - 1);
+    const bitOffset = index * bitCount;
+    const byte = data[Math.floor(bitOffset / 8)];
+    return (byte >> (bitOffset % 8)) & ((1 << bitCount) - 1);
 }
 
 // BLP palettes are BGRA. Packing them into a Uint32Array once lets the per-pixel loop below be a

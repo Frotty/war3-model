@@ -19,6 +19,13 @@ function model(version, ...chunks) {
 }
 const parse = bytes => parseMDX(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 
+{
+    const unknown = chunk('TEST', Buffer.from([1, 2, 3]));
+    assert.equal(parse(model(800, unknown)).Version, 800, 'unknown in-bounds chunks remain skippable');
+    assert.throws(() => parse(model(800, unknown.subarray(0, -1))), /Invalid size for MDX chunk TEST/);
+    assert.throws(() => parse(model(800, chunk('VERS', Buffer.alloc(8)))), /Invalid payload length for MDX chunk VERS/);
+}
+
 // Independent binary fixture: v1800's SKIN count is an element count, while the
 // payload contains uint16 bone IDs and weights. UVAS must follow all 16 bytes.
 function skinGeoset(version) {

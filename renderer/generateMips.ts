@@ -1,13 +1,19 @@
 import shader from './shaders/webgpu/mips.wgsl?raw';
 
-let sampler: GPUSampler;
-let module: GPUShaderModule;
-let buffer: GPUBuffer;
-const pipelineByFormat = new WeakMap();
+interface MipResources {
+    sampler: GPUSampler;
+    shaderModule: GPUShaderModule;
+    buffer: GPUBuffer;
+    pipelines: Map<GPUTextureFormat, GPURenderPipeline>;
+}
+
+const resourcesByDevice = new WeakMap<GPUDevice, MipResources>();
 
 export function generateMips(device: GPUDevice, texture: GPUTexture): void {
-    if (!buffer) {
-        buffer = device.createBuffer({
+    if (texture.mipLevelCount <= 1) return;
+    let resources = resourcesByDevice.get(device);
+    if (!resources) {
+        const buffer = device.createBuffer({
             label: 'mips vertex buffer',
             size: 4 * 2 * 6,
             usage: GPUBufferUsage.VERTEX,
@@ -25,23 +31,27 @@ export function generateMips(device: GPUDevice, texture: GPUTexture): void {
         ]);
         buffer.unmap();
 
-        module = device.createShaderModule({
+        const shaderModule = device.createShaderModule({
             label: 'mips shader module',
             code: shader
         });
 
-        sampler = device.createSampler({
+        const sampler = device.createSampler({
             label: 'mips sampler',
             minFilter: 'linear'
         });
+        resources = {buffer, shaderModule, sampler, pipelines: new Map()};
+        resourcesByDevice.set(device, resources);
     }
 
-    if (!pipelineByFormat[texture.format]) {
-        pipelineByFormat[texture.format] = device.createRenderPipeline({
+    const {buffer, shaderModule, sampler, pipelines} = resources;
+    let pipeline = pipelines.get(texture.format);
+    if (!pipeline) {
+        pipeline = device.createRenderPipeline({
             label: 'mips pipeline',
             layout: 'auto',
             vertex: {
-                module,
+                module: shaderModule,
                 buffers: [{
                     arrayStride: 8,
                     attributes: [{
@@ -52,13 +62,12 @@ export function generateMips(device: GPUDevice, texture: GPUTexture): void {
                 }]
             },
             fragment: {
-                module,
+                module: shaderModule,
                 targets: [{ format: texture.format }]
             }
         });
+        pipelines.set(texture.format, pipeline);
     }
-
-    const pipeline = pipelineByFormat[texture.format];
 
     const encoder = device.createCommandEncoder({
         label: 'mips encoder'

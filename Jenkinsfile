@@ -35,6 +35,13 @@ pipeline {
                 }
             }
         }
+        stage('Regression tests') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    sh 'npm run build-lib && npm test'
+                }
+            }
+        }
         stage('ESLint analysis') {
             steps {
                 script {

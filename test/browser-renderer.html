@@ -347,6 +347,18 @@ try {
  else report.push('WebGPU adapter unavailable; WebGL2 runtime verified');
  const canvas=document.createElement('canvas');canvas.width=128;canvas.height=128;
  const gl=canvas.getContext('webgl2',{preserveDrawingBuffer:true});
+ const mipRenderer=new ModelRenderer(model);mipRenderer.setEnvironmentMapProcessingEnabled(false);mipRenderer.initGL(gl);
+ const mipImage=(width,height,red)=>{const pixels=new Uint8ClampedArray(width*height*4);
+  for(let i=0;i<pixels.length;i+=4)pixels.set([red,0,0,255],i);
+  return new ImageData(pixels,width,height);};
+ mipRenderer.setTextureImageData('test.blp',[mipImage(5,3,10),mipImage(2,1,80),mipImage(1,1,200)]);
+ const mipTexture=mipRenderer.getTexture('test.blp');const mipFramebuffer=gl.createFramebuffer();
+ gl.bindFramebuffer(gl.FRAMEBUFFER,mipFramebuffer);
+ gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,mipTexture,2);
+ const mipPixel=new Uint8Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,mipPixel);
+ check(mipPixel[0]===200,'WebGL2 preserves the authored 1x1 level of a 5x3 mip chain');
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(mipFramebuffer);
+ gl.deleteTexture(mipTexture);mipRenderer.destroy();
  const renderer=new ModelRenderer(model);renderer.setEnvironmentMapProcessingEnabled(false);renderer.initGL(gl);
  let ready=false;const readyPromise=renderer.whenReady({timeoutMs:10000}).then(()=>ready=true);
  let rendered=false;const renderedPromise=renderer.whenRendered({timeoutMs:10000}).then(()=>rendered=true);
