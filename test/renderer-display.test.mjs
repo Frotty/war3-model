@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {setImmediate as nextTurn} from 'node:timers/promises';
 import {mat4, quat, vec3} from 'gl-matrix';
 import {parseMDL, ModelRenderer, fitThumbnailCamera} from '../dist/es/war3-model.mjs';
 
@@ -25,7 +26,7 @@ function mockGL(renderer, draws = []) {
         if (/^[A-Z_0-9]+$/.test(name)) return name;
         if (name === 'isContextLost') return () => false;
         if (name === 'fenceSync') return undefined;
-        if (name === 'createBuffer') return () => ({});
+        if (name === 'createBuffer' || name === 'createTexture') return () => ({});
         if (name === 'deleteBuffer') return buffer => uploads.push({target: 'DELETE', bound: buffer});
         if (name === 'bindTexture') return (_target, texture) => uploads.push({target: 'TEXTURE', bound: texture});
         if (name === 'bindBuffer') return (_target, buffer) => {bound = buffer;};
@@ -309,24 +310,120 @@ for (const animatedTexture of [false, true]) {
 
 {
     const renderer = new ModelRenderer(fixture());
-    mockGL(renderer);
+    const draws = [];
+    mockGL(renderer, draws);
     await assert.rejects(renderer.whenReady({timeoutMs: 5}), /timed out/);
     assert.equal(renderer.textureListeners.size, 0, 'timed-out listeners are removed');
     const abort = new globalThis.AbortController();
     const pending = renderer.whenReady({signal: abort.signal});
     abort.abort();
     await assert.rejects(pending, {name: 'AbortError'});
+    await assert.rejects(renderer.loadTextures(() => assert.fail('aborted load called the loader'),
+        {signal: abort.signal}), {name: 'AbortError'});
+    await assert.rejects(renderer.renderAsync(mat4.create(), mat4.create(),
+        {signal: abort.signal, allowMissingTextures: true}), {name: 'AbortError'});
+    assert.deepEqual(draws, [], 'an already aborted draw leaves the framebuffer alone');
     const ready = renderer.whenReady();
     renderer.adoptTexture('test.blp', {});
     await ready;
     const rendered = renderer.whenRendered();
     renderer.render(mat4.create(), mat4.create(), {});
     await rendered;
+    await assert.rejects(renderer.whenRendered({signal: abort.signal}), {name: 'AbortError'});
     const fresh = new ModelRenderer(fixture());
     mockGL(fresh);
     const waiting = fresh.whenReady();
     fresh.destroy();
     await assert.rejects(waiting, /destroyed/);
+}
+
+{
+    const renderer = new ModelRenderer(fixture());
+    mockGL(renderer);
+    const first = new globalThis.AbortController();
+    let provideTexture;
+    let sharedSignal;
+    const image = {type: 'imageData', imageData: [{width: 1, height: 1, data: new Uint8ClampedArray(4)}]};
+    const pending = renderer.loadTextures((_texture, _index, signal) => {
+        sharedSignal = signal;
+        return new Promise(resolve => { provideTexture = resolve; });
+    }, {signal: first.signal});
+    const joined = renderer.loadTextures(() => assert.fail('duplicate path load'));
+    first.abort();
+    await assert.rejects(pending, {name: 'AbortError'});
+    assert.equal(sharedSignal.aborted, false, 'another waiter still needs the in-flight texture');
+    provideTexture(image);
+    assert.deepEqual(await joined, []);
+
+    const retryRenderer = new ModelRenderer(fixture());
+    mockGL(retryRenderer);
+    const stop = new globalThis.AbortController();
+    let finishOldLoad;
+    let oldSignal;
+    const cancelled = retryRenderer.loadTextures((_texture, _index, signal) => {
+        oldSignal = signal;
+        return new Promise(resolve => { finishOldLoad = resolve; });
+    }, {signal: stop.signal});
+    await Promise.resolve();
+    stop.abort();
+    await assert.rejects(cancelled, {name: 'AbortError'});
+    assert.equal(oldSignal.aborted, true, 'the last waiter cancels the shared operation');
+    assert.deepEqual(await retryRenderer.loadTextures(async () => image), [], 'retry does not wait on a cancelled loader');
+    const newTexture = retryRenderer.getTexture('test.blp');
+    finishOldLoad(image);
+    await nextTurn();
+    assert.equal(retryRenderer.getTexture('test.blp'), newTexture, 'a stale result cannot replace the retry texture');
+}
+
+{
+    globalThis.GPUTextureUsage = {TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4};
+    globalThis.GPUBufferUsage = {VERTEX: 1};
+    function mockGPU() {
+        const owner = {};
+        const checkOwner = resource => assert.equal(resource.owner, owner, 'GPU resources stay on their creating device');
+        const mipViews = [];
+        return {
+            mipViews,
+            queue: {writeTexture() {}, copyExternalImageToTexture() {}, submit() {}},
+            createTexture({mipLevelCount = 1}) {
+                return {format: 'rgba8unorm', mipLevelCount, depthOrArrayLayers: 1,
+                    createView({baseMipLevel}) { mipViews.push(baseMipLevel); return {owner}; }};
+            },
+            createBuffer({size}) { return {owner, size, getMappedRange: () => new ArrayBuffer(size), unmap() {}}; },
+            createSampler: () => ({owner}),
+            createShaderModule: () => ({owner}),
+            createRenderPipeline({vertex, fragment}) {
+                checkOwner(vertex.module);
+                checkOwner(fragment.module);
+                return {owner, getBindGroupLayout: () => ({owner})};
+            },
+            createBindGroup({layout, entries}) {
+                checkOwner(layout);
+                entries.forEach(entry => checkOwner(entry.resource));
+                return {owner};
+            },
+            createCommandEncoder() {
+                return {finish() {}, beginRenderPass({colorAttachments}) {
+                    checkOwner(colorAttachments[0].view);
+                    return {setPipeline: checkOwner, setVertexBuffer: (_slot, buffer) => checkOwner(buffer),
+                        setBindGroup: (_slot, group) => checkOwner(group), draw() {}, end() {}};
+                }};
+            }
+        };
+    }
+
+    for (let i = 0; i < 2; ++i) {
+        const renderer = new ModelRenderer(fixture());
+        renderer.setEnvironmentMapProcessingEnabled(false);
+        const device = renderer.device = mockGPU();
+        renderer.setTextureImage('test.blp', {width: 4, height: 2});
+        assert.deepEqual(device.mipViews, [0, 1, 1, 2], 'HTML images generate a full GPU mip chain');
+        device.mipViews.length = 0;
+        const image = (width, height) => ({width, height, data: new Uint8ClampedArray(width * height * 4)});
+        renderer.setTextureImageData('test.blp', [image(5, 3), image(2, 1), image(1, 1)]);
+        assert.deepEqual(device.mipViews, [], 'authored odd and rectangular mips do not get regenerated');
+        assert.equal(renderer.rendererData.gpuTextures['test.blp'].mipLevelCount, 3);
+    }
 }
 
 console.log('Renderer display, sorting, bounds, ribbons and readiness checks passed.');

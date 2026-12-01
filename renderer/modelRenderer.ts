@@ -42,7 +42,7 @@ import prefilterEnvShaderSource from './shaders/webgpu/prefilterEnv.wgsl?raw';
 import integrateBRDFFShader from './shaders/webgpu/integrateBRDF.wgsl?raw';
 import { generateMips } from './generateMips';
 import {emptyBounds, expandBounds, skinVertex, sortedFaces, VisibleBounds} from './geometry';
-import {cancellable, waitForGL, WaitOptions} from './readiness';
+import {abortError, cancellable, waitForGL, WaitOptions} from './readiness';
 import {TextureLoader, TextureSource} from './textureLoader';
 import {decode as decodeBLP, getImageData} from '../blp/decode';
 import {createLighting, evaluateLighting, MAX_MODEL_LIGHTS} from './lighting';
@@ -83,6 +83,12 @@ interface SharedEnvMaps<T> {
     envTexture: T;
     irradianceMap: T;
     prefilteredEnvMap: T;
+}
+
+interface TextureLoad {
+    controller: AbortController;
+    result: Promise<void>;
+    waiters: number;
 }
 
 interface DrawBatch {
@@ -427,7 +433,7 @@ export class ModelRenderer {
     private extraGPUTexCoordBuffers: GPUBuffer[][] = [];
     private disposed = false;
     private textureLoadErrors = new Map<string, unknown>();
-    private textureLoads = new Map<string, Promise<void>>();
+    private textureLoads = new Map<string, TextureLoad>();
     private textureListeners = new Set<() => void>();
     private renderedListeners = new Set<{resolve: () => void; reject: (error: unknown) => void}>();
     private initialRenderComplete = false;
@@ -748,6 +754,8 @@ export class ModelRenderer {
 
     public destroy (): void {
         this.disposed = true;
+        this.textureLoads.forEach(load => load.controller.abort());
+        this.textureLoads.clear();
         this.notifyTexturesChanged();
         this.renderedListeners.forEach(listener => listener.reject(new Error('Renderer was destroyed')));
         this.renderedListeners.clear();
@@ -997,7 +1005,8 @@ export class ModelRenderer {
             const texture = this.rendererData.gpuTextures[path] = this.device.createTexture({
                 size: [img.width, img.height],
                 format: 'rgba8unorm',
-                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+                mipLevelCount: mipLevelCount(img.width, img.height)
             });
             this.device.queue.copyExternalImageToTexture(
                 {
@@ -1081,9 +1090,11 @@ export class ModelRenderer {
 
         let count = 1;
         for (let i = 1; i < imageData.length; ++i, ++count) {
+            const previous = imageData[i - 1];
             if (
-                imageData[i].width !== imageData[i - 1].width / 2 ||
-                imageData[i].height !== imageData[i - 1].height / 2
+                (previous.width === 1 && previous.height === 1) ||
+                imageData[i].width !== Math.max(1, Math.floor(previous.width / 2)) ||
+                imageData[i].height !== Math.max(1, Math.floor(previous.height / 2))
             ) {
                 break;
             }
@@ -1205,29 +1216,49 @@ export class ModelRenderer {
 
     public async loadTextures (loader: TextureLoader, options: WaitOptions & {allowMissingTextures?: boolean} = {}): Promise<string[]> {
         this.assertInitialized();
-        const loads: Promise<void>[] = [];
+        if (options.signal?.aborted) throw abortError();
+        const loads = new Map<string, TextureLoad>();
         const missingPaths = new Set(this.getMissingTexturePaths());
         this.model.Textures.forEach((texture, index) => {
-            if (!texture.Image || !missingPaths.has(texture.Image)) return;
-            let load = this.textureLoads.get(texture.Image);
+            const path = texture.Image;
+            if (!missingPaths.delete(path)) return;
+            let load = this.textureLoads.get(path);
             if (!load) {
-                this.textureLoadErrors.delete(texture.Image);
-                load = Promise.resolve().then(() => loader(texture, index, options.signal)).then(source => {
-                    if (this.disposed || options.signal?.aborted) throw new Error('Texture loading was cancelled');
-                    this.uploadTextureSource(texture.Image, source);
-                    this.textureLoadErrors.delete(texture.Image);
+                const controller = new AbortController();
+                this.textureLoadErrors.delete(path);
+                const source = Promise.resolve().then(() => {
+                    if (controller.signal.aborted) throw abortError();
+                    return loader(texture, index, controller.signal);
+                });
+                const result = cancellable(source, {signal: controller.signal}).then(textureSource => {
+                    if (controller.signal.aborted) throw abortError();
+                    this.uploadTextureSource(path, textureSource);
                 }).catch(error => {
-                    this.textureLoadErrors.set(texture.Image, error);
+                    if (!controller.signal.aborted) this.textureLoadErrors.set(path, error);
                     throw error;
                 }).finally(() => {
-                    this.textureLoads.delete(texture.Image);
-                    this.notifyTexturesChanged();
+                    if (this.textureLoads.get(path)?.controller === controller) {
+                        this.textureLoads.delete(path);
+                        this.notifyTexturesChanged();
+                    }
                 });
-                this.textureLoads.set(texture.Image, load);
+                load = {controller, result, waiters: 0};
+                this.textureLoads.set(path, load);
             }
-            loads.push(load);
+            ++load.waiters;
+            loads.set(path, load);
         });
-        await cancellable(Promise.allSettled(loads), options);
+        try {
+            await cancellable(Promise.allSettled(Array.from(loads.values(), load => load.result)), options);
+        } finally {
+            loads.forEach((load, path) => {
+                if (--load.waiters === 0 && this.textureLoads.get(path) === load) {
+                    this.textureLoads.delete(path);
+                    load.controller.abort();
+                }
+            });
+        }
+        this.assertInitialized();
         const missing = this.getMissingTexturePaths();
         if (missing.length && !options.allowMissingTextures) throw new Error(`Missing textures: ${missing.join(', ')}`);
         return missing;
@@ -1253,7 +1284,7 @@ export class ModelRenderer {
     /** Resolves after the first texture-complete draw has finished on the GPU. */
     public whenRendered (options: WaitOptions = {}): Promise<void> {
         if (this.disposed) return Promise.reject(new Error('Renderer was destroyed'));
-        if (this.initialRenderComplete) return Promise.resolve();
+        if (this.initialRenderComplete) return cancellable(Promise.resolve(), options);
         let listener: {resolve: () => void; reject: (error: unknown) => void};
         const rendered = new Promise<void>((resolve, reject) => {
             listener = {resolve, reject};
@@ -1267,6 +1298,7 @@ export class ModelRenderer {
         options: Parameters<ModelRenderer['render']>[2] & WaitOptions & {allowMissingTextures?: boolean} = {}): Promise<void> {
         this.assertInitialized();
         if (!options.allowMissingTextures) await this.whenReady(options);
+        if (options.signal?.aborted) throw abortError();
         this.update(0);
         this.render(mvMatrix, pMatrix, options);
         await (this.device ? cancellable(this.device.queue.onSubmittedWorkDone(), options) : waitForGL(this.gl, options));

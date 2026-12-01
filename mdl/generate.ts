@@ -9,6 +9,7 @@ import { LAYER_TEXTURE_ID_MAP } from '../renderer/util';
 
 const FLOAT_PRESICION = 6;
 const EPSILON = 1e-6;
+const zeroExtent = new Float32Array(3);
 
 function isNotEmptyVec3 (vec: Float32Array, val = 0) {
     return Math.abs(vec[0] - val) > EPSILON ||
@@ -233,8 +234,8 @@ function generateModel (model: Model): string {
             generateIntPropIfNotEmpty('NumRibbonEmitters', model.RibbonEmitters.length) :
             '') +
         generateIntProp('BlendTime', model.Info.BlendTime) +
-        generateFloatArrayProp('MinimumExtent', model.Info.MinimumExtent) +
-        generateFloatArrayProp('MaximumExtent', model.Info.MaximumExtent) +
+        generateFloatArrayProp('MinimumExtent', model.Info.MinimumExtent ?? zeroExtent) +
+        generateFloatArrayProp('MaximumExtent', model.Info.MaximumExtent ?? zeroExtent) +
         generateFloatPropIfNotEmpty('BoundsRadius', model.Info.BoundsRadius) +
         generateBlockEnd();
 }
@@ -251,8 +252,8 @@ function generateSequenceChunk (sequence: Sequence): string {
         generateFloatPropIfNotEmpty('Rarity', sequence.Rarity, 0, null, 2) +
         generateFloatPropIfNotEmpty('MoveSpeed', sequence.MoveSpeed, 0, null, 2) +
         (sequence.NonLooping ? generateBooleanProp('NonLooping', 2) : '') +
-        generateFloatArrayProp('MinimumExtent', sequence.MinimumExtent, null, 2) +
-        generateFloatArrayProp('MaximumExtent', sequence.MaximumExtent, null, 2) +
+        generateFloatArrayProp('MinimumExtent', sequence.MinimumExtent ?? zeroExtent, null, 2) +
+        generateFloatArrayProp('MaximumExtent', sequence.MaximumExtent ?? zeroExtent, null, 2) +
         generateFloatPropIfNotEmpty('BoundsRadius', sequence.BoundsRadius, 0, null, 2) +
         generateBlockEnd(1);
 }
@@ -415,8 +416,8 @@ function generateGeosetChunk (model: Model, geoset: Geoset): string {
         generateGeosetVertexGroup(geoset.VertexGroup) +
         generateGeosetFaces(geoset.Faces) +
         generateGeosetGroups(geoset.Groups) +
-        generateFloatArrayProp('MinimumExtent', geoset.MinimumExtent) +
-        generateFloatArrayProp('MaximumExtent', geoset.MaximumExtent) +
+        generateFloatArrayProp('MinimumExtent', geoset.MinimumExtent ?? zeroExtent) +
+        generateFloatArrayProp('MaximumExtent', geoset.MaximumExtent ?? zeroExtent) +
         generateFloatPropIfNotEmpty('BoundsRadius', geoset.BoundsRadius) +
         generateGeosetAnimInfos(geoset.Anims) +
         generateIntProp('MaterialID', geoset.MaterialID) +
@@ -487,8 +488,8 @@ function generateGeosetAnimInfos (anims: GeosetAnimInfo[]): string {
 
 function generateGeosetAnimInfoChunk (anim: GeosetAnimInfo): string {
     return generateBlockStart('Anim', null, 1) +
-        generateFloatArrayProp('MinimumExtent', anim.MinimumExtent, null, 2) +
-        generateFloatArrayProp('MaximumExtent', anim.MaximumExtent, null, 2) +
+        generateFloatArrayProp('MinimumExtent', anim.MinimumExtent ?? zeroExtent, null, 2) +
+        generateFloatArrayProp('MaximumExtent', anim.MaximumExtent ?? zeroExtent, null, 2) +
         generateFloatPropIfNotEmpty('BoundsRadius', anim.BoundsRadius, 0, null, 2) +
         generateBlockEnd(1);
 }
@@ -776,8 +777,8 @@ function generateEventObjects (model: Model): string {
     return model.EventObjects.map(generateEventObjectChunk).join('');
 }
 
-function generateEventTrack (eventTrack: Uint32Array): string {
-    let middle = '';
+function generateEventTrack ({EventTrack: eventTrack, GlobalSeqId: globalSeqId}: EventObject): string {
+    let middle = globalSeqId == null ? '' : generateIntProp('GlobalSeqId', globalSeqId, null, 2);
 
     for (let i = 0; i < eventTrack.length; ++i) {
         middle += generateTab(2) + eventTrack[i] + ',\n';
@@ -791,7 +792,7 @@ function generateEventTrack (eventTrack: Uint32Array): string {
 function generateEventObjectChunk (eventObject: EventObject): string {
     return generateBlockStart('EventObject', eventObject.Name) +
         generateNodeProps(eventObject) +
-        generateEventTrack(eventObject.EventTrack) +
+        generateEventTrack(eventObject) +
         generateBlockEnd();
 }
 

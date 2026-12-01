@@ -3,8 +3,6 @@ import { defineConfig, LibraryFormats, type Plugin } from 'vite';
 import pkg from './package.json';
 import dts from 'vite-plugin-dts';
 
-const isSamples = Boolean(process.env.SAMPLES);
-
 const banner = `/*!
     war3-model v${pkg.version}
 	https://github.com/4eb0da/war3-model
@@ -57,8 +55,8 @@ declare global {
     };
 }
 
-export default defineConfig(() => {
-    if (isSamples) {
+export default defineConfig(({mode}) => {
+    if (mode === 'samples' || process.env.SAMPLES) {
         return {
             base: 'https://4eb0da.ru/war3-model/dist/',
             build: {

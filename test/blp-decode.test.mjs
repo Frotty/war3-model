@@ -54,10 +54,9 @@ function buildDirectBLP(width, height, alphaBits) {
 }
 
 function bitVal(data, bitCount, index) {
-    const byte = data[Math.floor(index * bitCount / 8)];
-    const valsPerByte = 8 / bitCount;
-
-    return (byte >> (valsPerByte - index % valsPerByte - 1)) & ((1 << bitCount) - 1);
+    const pixelsPerByte = 8 / bitCount;
+    const byte = data[Math.floor(index / pixelsPerByte)];
+    return Math.floor(byte / 2 ** (index % pixelsPerByte * bitCount)) % 2 ** bitCount;
 }
 
 /** Straightforward per-pixel reference decode, independent of the shipped implementation. */
@@ -83,6 +82,18 @@ function referenceDecode(blp, level) {
 
     return { width, height, data };
 }
+
+run('palettized BLP expands low bits and low nibbles first', () => {
+    for (const [width, depth, packed, expected] of [
+        [8, 1, 0b10000110, [0, 255, 255, 0, 0, 0, 0, 255]],
+        [2, 4, 0xe2, [34, 238]],
+    ]) {
+        const buffer = buildDirectBLP(width, 1, depth);
+        new Uint8Array(buffer)[DATA_START + width] = packed;
+        const {data} = getBLPImageData(decodeBLP(buffer), 0);
+        assert.deepEqual(expected.map((_, i) => data[i * 4 + 3]), expected);
+    }
+});
 
 run('palettized BLP decode matches a per-pixel reference at every alpha depth', () => {
     let levelsChecked = 0;

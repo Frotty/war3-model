@@ -7,6 +7,7 @@ import { LAYER_TEXTURE_ID_MAP } from '../renderer/util';
 
 const BIG_ENDIAN = true;
 const NONE = -1;
+const zeroExtent = new Float32Array(3);
 
 class Stream {
     private readonly ab: ArrayBuffer;
@@ -128,7 +129,7 @@ function generateExtent (obj: ObjWithExtent, stream: Stream): void {
     stream.float32(obj.BoundsRadius || 0);
 
     for (const key of ['MinimumExtent', 'MaximumExtent']) {
-        stream.float32Array(obj[key]);
+        stream.float32Array(obj[key] ?? zeroExtent);
     }
 }
 
@@ -1464,7 +1465,7 @@ function byteLengthEventObject (eventObject: EventObject): number {
     return byteLengthNode(eventObject) +
         4 /* KEVT keyword */ +
         4 /* count */ +
-        4 +
+        4 /* event track's global sequence index */ +
         4 * eventObject.EventTrack.length;
 }
 
@@ -1490,8 +1491,7 @@ function generateEventObjects (model: Model, stream: Stream): void {
         generateNode(eventObject, stream);
         stream.keyword('KEVT');
         stream.int32(eventObject.EventTrack.length);
-        // todo GlobalSequenceId
-        stream.int32(NONE); // GlobalSequenceId ?
+        stream.int32(eventObject.GlobalSeqId ?? NONE);
         stream.uint32Array(eventObject.EventTrack);
     }
 }

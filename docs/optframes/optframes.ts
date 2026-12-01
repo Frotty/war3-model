@@ -4,7 +4,7 @@ import {parse as parseMDL} from '../../mdl/parse';
 import {parse as parseMDX} from '../../mdx/parse';
 import {generate as generateMDL} from '../../mdl/generate';
 import {generate as generateMDX} from '../../mdx/generate';
-import {AnimKeyframe, AnimVector, Camera, Layer, Model, Node, TVertexAnim} from '../../model';
+import {AnimKeyframe, AnimVector, Camera, Layer, LineType, Model, Node, TVertexAnim} from '../../model';
 import '../common/shim';
 
 document.addEventListener('DOMContentLoaded', function init () {
@@ -16,6 +16,7 @@ document.addEventListener('DOMContentLoaded', function init () {
     let dropTarget;
     let model: Model;
     let cleanedName: string;
+    let activeReader: FileReader;
 
     container.addEventListener('dragenter', function onDragEnter (event) {
         dropTarget = event.target;
@@ -40,12 +41,12 @@ document.addEventListener('DOMContentLoaded', function init () {
             return;
         }
 
-        const reader = new FileReader();
-        const isMDX = file.name.indexOf('.mdx') > -1;
-
-        cleanedName = file.name.replace(/\.[^.]+$/, '');
+        const reader = activeReader = new FileReader();
+        const isMDX = /\.mdx$/i.test(file.name);
+        container.classList.remove('container_with-data');
 
         reader.onload = () => {
+            if (reader !== activeReader) return;
             try {
                 if (isMDX) {
                     model = parseMDX(reader.result as ArrayBuffer);
@@ -57,7 +58,11 @@ document.addEventListener('DOMContentLoaded', function init () {
                 return;
             }
 
+            cleanedName = file.name.replace(/\.[^.]+$/, '');
             processModel();
+        };
+        reader.onerror = () => {
+            if (reader === activeReader) showError(reader.error);
         };
 
         if (isMDX) {
@@ -115,18 +120,6 @@ document.addEventListener('DOMContentLoaded', function init () {
                     return false;
                 }
             }
-            if (keyframe0.InTan) {
-                for (let i = 0; i < keyframe0.InTan.length; ++i) {
-                    if (keyframe0.InTan[i] !== keyframe1.InTan[i]) {
-                        return false;
-                    }
-                }
-                for (let i = 0; i < keyframe0.OutTan.length; ++i) {
-                    if (keyframe0.OutTan[i] !== keyframe1.OutTan[i]) {
-                        return false;
-                    }
-                }
-            }
             return true;
         };
 
@@ -140,7 +133,10 @@ document.addEventListener('DOMContentLoaded', function init () {
             }
             totalKeys += animVector.Keys.length;
 
-            let newKeys = [];
+            // Equal cubic keys can still define a curve via their tangents.
+            if (animVector.LineType !== LineType.DontInterp && animVector.LineType !== LineType.Linear) return;
+            const examined = new Set<AnimKeyframe>();
+            const retained = new Set<AnimKeyframe>();
 
             const processAnim = (from: number, to: number): void => {
                 const keys = [];
@@ -148,27 +144,18 @@ document.addEventListener('DOMContentLoaded', function init () {
                 for (const keyframe of animVector.Keys) {
                     if (keyframe.Frame >= from && keyframe.Frame <= to) {
                         keys.push(keyframe);
+                        examined.add(keyframe);
                     }
                 }
-                let prevKey: AnimKeyframe = null;
-                const filtered = [];
                 for (let i = 0; i < keys.length; ++i) {
-                    if (!prevKey) {
-                        prevKey = keys[i];
-                        filtered.push(keys[i]);
-                    } else {
-                        if (!(isSameKey(keys[i], prevKey) &&
-                            (i + 1 === keys.length || isSameKey(keys[i], keys[i + 1])))) {
-                            filtered.push(keys[i]);
-                        }
-                        prevKey = keys[i];
+                    if (i === 0 || !isSameKey(keys[i], keys[i - 1]) ||
+                        (i + 1 < keys.length && !isSameKey(keys[i], keys[i + 1]))) {
+                        retained.add(keys[i]);
                     }
                 }
-
-                newKeys = newKeys.concat(filtered);
             };
 
-            if (animVector.GlobalSeqId !== null) {
+            if (animVector.GlobalSeqId != null) {
                 processAnim(0, globalSequences[animVector.GlobalSeqId]);
             } else {
                 for (const anim of sequences) {
@@ -176,12 +163,13 @@ document.addEventListener('DOMContentLoaded', function init () {
                 }
             }
 
+            const newKeys = animVector.Keys.filter(key => !examined.has(key) || retained.has(key));
             cleanedKeys += animVector.Keys.length - newKeys.length;
 
             animVector.Keys = newKeys;
         };
 
-        for (const node of model.Nodes) {
+        model.Nodes.forEach(node => {
             processKeys(node, 'Translation');
             processKeys(node, 'Rotation');
             processKeys(node, 'Scaling');
@@ -205,7 +193,7 @@ document.addEventListener('DOMContentLoaded', function init () {
             processKeys(node, 'HeightBelow');
             processKeys(node, 'Alpha');
             processKeys(node, 'TextureSlot');
-        }
+        });
 
         for (const camera of model.Cameras) {
             processKeys(camera, 'TargetTranslation');

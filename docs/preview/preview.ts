@@ -716,7 +716,7 @@ function initDragDrop() {
     });
     const dropModel = (file, textures) => {
         const reader = new FileReader();
-        const isMDX = file.name.indexOf('.mdx') > -1;
+        const isMDX = /\.mdx$/i.test(file.name);
 
         reader.onload = async () => {
             try {
@@ -746,8 +746,8 @@ function initDragDrop() {
     const dropTexture = (file: File, textureName: string) => {
         return new Promise<void>(resolve => {
             const reader = new FileReader();
-            const isBLP = file.name.indexOf('.blp') > -1;
-            const isDDS = file.name.indexOf('.dds') > -1;
+            const isBLP = /\.blp$/i.test(file.name);
+            const isDDS = /\.dds$/i.test(file.name);
 
             reader.onload = () => {
                 try {
@@ -881,7 +881,7 @@ function initDragDrop() {
             for (let i = 0; i < files.length; ++i) {
                 const file = files[i];
 
-                if (file.name.indexOf('.mdl') > -1 || file.name.indexOf('.mdx') > -1) {
+                if (/\.md[xl]$/i.test(file.name)) {
                     modelFile = file;
                     break;
                 }
@@ -894,7 +894,7 @@ function initDragDrop() {
                     const file = files[i],
                         name = file.name.replace(CLEANUP_NAME_REGEXP, '$1').toLowerCase();
 
-                    if (file.name.indexOf('.mdl') > -1 || file.name.indexOf('.mdx') > -1) {
+                    if (/\.md[xl]$/i.test(file.name)) {
                         continue;
                     }
 

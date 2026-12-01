@@ -32,10 +32,11 @@ function throwError (state: State, str = ''): void {
 }
 
 function parseComment (state: State): boolean {
-    if (state.char() === '/' && state.str[state.pos + 1] === '/') {
+    if (state.str[state.pos] === '/' && state.str[state.pos + 1] === '/') {
         state.pos += 2;
-        while (state.pos < state.str.length && state.str[++state.pos] !== '\n');
-        ++state.pos;
+        while (state.pos < state.str.length && !/[\r\n]/.test(state.str[state.pos])) {
+            ++state.pos;
+        }
         return true;
     }
     return false;
@@ -43,8 +44,9 @@ function parseComment (state: State): boolean {
 
 const spaceRE = /\s/i;
 function parseSpace (state: State): void {
-    while (state.pos < state.str.length && spaceRE.test(state.char())) {
-        ++state.pos;
+    while (state.pos < state.str.length) {
+        if (spaceRE.test(state.char())) ++state.pos;
+        else if (!parseComment(state)) break;
     }
 }
 
@@ -263,8 +265,7 @@ function parseVersion (state: State, model: Model): void {
 function parseModelInfo (state: State, model: Model): void {
     const [name, obj] = parseObject(state);
 
-    model.Info = obj as unknown as ModelInfo;
-    model.Info.Name = name as string;
+    Object.assign(model.Info, obj as unknown as ModelInfo, {Name: name as string});
 }
 
 function parseSequences (state: State, model: Model): void {
@@ -483,8 +484,6 @@ function parseLayer (state: State, model: Model): Layer {
 
         parseSymbol(state, ',');
 
-        parseComment(state);
-        parseSpace(state);
     }
 
     strictParseSymbol(state, '}');
@@ -752,6 +751,33 @@ function parseGeosetAnim (state: State, model: Model): void {
     model.GeosetAnims.push(res);
 }
 
+function parseNodeFlag (state: State, node: Node, keyword: string): boolean {
+    switch (keyword) {
+        case 'Billboarded':
+        case 'BillboardedLockX':
+        case 'BillboardedLockY':
+        case 'BillboardedLockZ':
+        case 'CameraAnchored':
+            node.Flags |= NodeFlags[keyword];
+            return true;
+        case 'DontInherit':
+            strictParseSymbol(state, '{');
+            while (state.char() !== '}') {
+                switch (parseKeyword(state)) {
+                    case 'Translation': node.Flags |= NodeFlags.DontInheritTranslation; break;
+                    case 'Rotation': node.Flags |= NodeFlags.DontInheritRotation; break;
+                    case 'Scaling': node.Flags |= NodeFlags.DontInheritScaling; break;
+                    default: throwError(state, 'expected a transform in DontInherit');
+                }
+                parseSymbol(state, ',');
+            }
+            strictParseSymbol(state, '}');
+            return true;
+        default:
+            return false;
+    }
+}
+
 function parseNode (state: State, type: string, model: Model): Node {
     const name = parseString(state);
 
@@ -780,26 +806,9 @@ function parseNode (state: State, type: string, model: Model): Node {
                 vectorType = AnimVectorType.FLOAT1;
             }
             node[keyword] = parseAnimVector(state, vectorType);
-        } else if (keyword === 'BillboardedLockZ' || keyword === 'BillboardedLockY' || keyword === 'BillboardedLockX' ||
-            keyword === 'Billboarded' || keyword === 'CameraAnchored') {
-            node.Flags |= NodeFlags[keyword];
-        } else if (keyword === 'DontInherit') {
-            strictParseSymbol(state, '{');
-
-            const val = parseKeyword(state);
-
-            if (val === 'Translation') {
-                node.Flags |= NodeFlags.DontInheritTranslation;
-            } else if (val === 'Rotation') {
-                node.Flags |= NodeFlags.DontInheritRotation;
-            } else if (val === 'Scaling') {
-                node.Flags |= NodeFlags.DontInheritScaling;
-            }
-
-            strictParseSymbol(state, '}');
         } else if (keyword === 'Path') {
             node[keyword] = parseString(state);
-        } else {
+        } else if (!parseNodeFlag(state, node, keyword)) {
             let val = parseKeyword(state) || parseNumber(state);
 
             if (keyword === 'GeosetId' && val === 'Multiple' ||
@@ -811,8 +820,6 @@ function parseNode (state: State, type: string, model: Model): Node {
         }
 
         parseSymbol(state, ',');
-        parseComment(state);
-        parseSpace(state);
     }
 
     strictParseSymbol(state, '}');
@@ -879,14 +886,29 @@ function parseEventObject (state: State, model: Model): void {
         }
 
         if (keyword === 'EventTrack') {
-            const count = parseNumber(state); // EventTrack count
-
-            res.EventTrack = parseArray(state, new Uint32Array(count), 0) as Uint32Array;
+            const count = parseNumber(state);
+            strictParseSymbol(state, '{');
+            if (keywordFirstCharRE.test(state.char())) {
+                if (parseKeyword(state) !== 'GlobalSeqId') throwError(state, 'expected GlobalSeqId');
+                res.GlobalSeqId = parseNumber(state);
+                if (res.GlobalSeqId === null) throwError(state, 'expected a global sequence index');
+                parseSymbol(state, ',');
+            }
+            const frames: number[] = [];
+            while (state.char() !== '}') {
+                const frame = parseNumber(state);
+                if (frame === null) throwError(state, 'expected an event frame');
+                frames.push(frame);
+                parseSymbol(state, ',');
+            }
+            if (frames.length !== count) throwError(state, 'incorrect event frame count');
+            res.EventTrack = new Uint32Array(frames);
+            strictParseSymbol(state, '}');
         } else if (keyword === 'Translation' || keyword === 'Rotation' || keyword === 'Scaling') {
             const type: AnimVectorType = keyword === 'Rotation' ? AnimVectorType.FLOAT4 : AnimVectorType.FLOAT3;
 
             res[keyword] = parseAnimVector(state, type);
-        } else {
+        } else if (!parseNodeFlag(state, res, keyword)) {
             res[keyword] = parseNumber(state);
         }
 
@@ -942,7 +964,7 @@ function parseCollisionShape (state: State, model: Model): void {
         } else if (keyword === 'Translation' || keyword === 'Rotation' || keyword === 'Scaling') {
             const type: AnimVectorType = keyword === 'Rotation' ? AnimVectorType.FLOAT4 : AnimVectorType.FLOAT3;
             res[keyword] = parseAnimVector(state, type);
-        } else {
+        } else if (!parseNodeFlag(state, res, keyword)) {
             res[keyword] = parseNumber(state);
         }
 
@@ -977,20 +999,21 @@ function parseGlobalSequences (state: State, model: Model): void {
 }
 
 function parseUnknownBlock (state: State): void {
-    let opened;
-    while (state.char() !== undefined && state.char() !== '{') {
-        ++state.pos;
+    while (state.char() !== '{') {
+        if (state.char() === '"') parseString(state);
+        else if (!parseComment(state)) ++state.pos;
     }
-    opened = 1;
+    let opened = 1;
     ++state.pos;
 
-    while (state.char() !== undefined && opened > 0) {
-        if (state.char() === '{') {
-            ++opened;
-        } else if (state.char() === '}') {
-            --opened;
+    while (opened > 0) {
+        const char = state.char();
+        if (char === '"') parseString(state);
+        else if (!parseComment(state)) {
+            if (char === '{') ++opened;
+            if (char === '}') --opened;
+            ++state.pos;
         }
-        ++state.pos;
     }
     parseSpace(state);
 }
@@ -1000,7 +1023,8 @@ function parseParticleEmitter (state: State, model: Model): void {
         ObjectId: null,
         Parent: null,
         Name: null,
-        Flags: 0
+        PivotPoint: null,
+        Flags: NodeType.ParticleEmitter
     } as ParticleEmitter;
 
     res.Name = parseString(state);
@@ -1059,7 +1083,7 @@ function parseParticleEmitter (state: State, model: Model): void {
             }
 
             strictParseSymbol(state, '}');
-        } else {
+        } else if (!parseNodeFlag(state, res, keyword)) {
             res[keyword] = parseNumber(state);
         }
 
@@ -1069,6 +1093,7 @@ function parseParticleEmitter (state: State, model: Model): void {
     strictParseSymbol(state, '}');
 
     model.ParticleEmitters.push(res);
+    model.Nodes[res.ObjectId] = res;
 }
 
 function parseParticleEmitter2 (state: State, model: Model): void {
@@ -1129,20 +1154,6 @@ function parseParticleEmitter2 (state: State, model: Model): void {
             res.FrameFlags |= ParticleEmitter2FramesFlags[keyword];
         } else if (keyword === 'Squirt') {
             res[keyword] = true;
-        } else if (keyword === 'DontInherit') {
-            strictParseSymbol(state, '{');
-
-            const val = parseKeyword(state);
-
-            if (val === 'Translation') {
-                res.Flags |= NodeFlags.DontInheritTranslation;
-            } else if (val === 'Rotation') {
-                res.Flags |= NodeFlags.DontInheritRotation;
-            } else if (val === 'Scaling') {
-                res.Flags |= NodeFlags.DontInheritScaling;
-            }
-
-            strictParseSymbol(state, '}');
         } else if (keyword === 'SegmentColor') {
             const colors = [];
 
@@ -1177,7 +1188,7 @@ function parseParticleEmitter2 (state: State, model: Model): void {
         } else if (keyword === 'Transparent' || keyword === 'Blend' || keyword === 'Additive' ||
                 keyword === 'AlphaKey' || keyword === 'Modulate' || keyword === 'Modulate2x') {
             res.FilterMode = ParticleEmitter2FilterMode[keyword];
-        } else {
+        } else if (!parseNodeFlag(state, res, keyword)) {
             res[keyword] = parseNumber(state);
         }
 
@@ -1314,7 +1325,7 @@ function parseLight (state: State, model: Model): void {
             color[2] = temp;
 
             res[keyword] = color;
-        } else {
+        } else if (!parseNodeFlag(state, res, keyword)) {
             res[keyword] = parseNumber(state);
         }
 
@@ -1435,7 +1446,7 @@ function parseRibbonEmitter (state: State, model: Model): void {
             color[2] = temp;
 
             res[keyword] = color;
-        } else {
+        } else if (!parseNodeFlag(state, res, keyword)) {
             res[keyword] = parseNumber(state);
         }
 
@@ -1525,7 +1536,9 @@ function parseParticleEmitterPopcorn (state: State, model: Model): void {
         ObjectId: null,
         Parent: null,
         PivotPoint: null,
-        Flags: NodeType.ParticleEmitter
+        Flags: NodeType.ParticleEmitter,
+        Path: '',
+        AnimVisibilityGuide: ''
     };
 
     strictParseSymbol(state, '{');
@@ -1552,6 +1565,9 @@ function parseParticleEmitterPopcorn (state: State, model: Model): void {
         ) {
             let type: AnimVectorType = AnimVectorType.FLOAT3;
             switch (keyword) {
+                case 'Rotation':
+                    type = AnimVectorType.FLOAT4;
+                    break;
                 case 'LifeSpan':
                 case 'EmissionRate':
                 case 'Speed':
@@ -1561,11 +1577,18 @@ function parseParticleEmitterPopcorn (state: State, model: Model): void {
                     break;
             }
             res[keyword] = parseAnimVector(state, type);
+            if (keyword === 'Color') {
+                for (const key of (res.Color as AnimVector).Keys) {
+                    key.Vector.reverse();
+                    key.InTan?.reverse();
+                    key.OutTan?.reverse();
+                }
+            }
         } else if (keyword === 'LifeSpan' || keyword === 'EmissionRate' || keyword === 'Speed' || keyword === 'Alpha') {
             res[keyword] = parseNumber(state);
         } else if (keyword === 'Color') {
             const array = new Float32Array(3);
-            res[keyword] = parseArray(state, array, 0) as Float32Array;
+            res.Color = (parseArray(state, array, 0) as Float32Array).reverse();
         } else if (keyword === 'ReplaceableId') {
             res[keyword] = parseNumber(state);
         } else if (keyword === 'Path' || keyword === 'AnimVisibilityGuide') {
@@ -1578,7 +1601,7 @@ function parseParticleEmitterPopcorn (state: State, model: Model): void {
             } else if (keyword === 'SortPrimsFarZ') {
                 res.Flags |= ParticleEmitterPopcornFlags.SortPrimsFarZ;
             }
-        } else {
+        } else if (!parseNodeFlag(state, res, keyword)) {
             res[keyword] = parseNumber(state);
         }
 
@@ -1651,12 +1674,12 @@ export function parse (str: string): Model {
         Nodes: []
     };
 
+    parseSpace(state);
     while (state.pos < state.str.length) {
-        while (parseComment(state));
         const keyword = parseKeyword(state);
 
         if (keyword) {
-            if (keyword in parsers) {
+            if (Object.prototype.hasOwnProperty.call(parsers, keyword)) {
                 parsers[keyword](state, model);
             } else {
                 parseUnknownBlock(state);
@@ -1667,7 +1690,7 @@ export function parse (str: string): Model {
     }
 
     for (let i = 0; i < model.Nodes.length; ++i) {
-        if (model.PivotPoints[i]) {
+        if (model.Nodes[i] && model.PivotPoints[i]) {
             model.Nodes[i].PivotPoint = model.PivotPoints[i];
         }
     }

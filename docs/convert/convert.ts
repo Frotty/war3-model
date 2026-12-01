@@ -18,6 +18,7 @@ document.addEventListener('DOMContentLoaded', function init () {
     let model: Model;
     let isMDX: boolean;
     let convertedName: string;
+    let activeReader: FileReader;
 
     container.addEventListener('dragenter', function onDragEnter (event) {
         dropTarget = event.target;
@@ -42,12 +43,14 @@ document.addEventListener('DOMContentLoaded', function init () {
             return;
         }
 
-        const reader = new FileReader();
-        isMDX = file.name.indexOf('.mdx') > -1;
+        const reader = activeReader = new FileReader();
+        const binary = /\.mdx$/i.test(file.name);
+        container.classList.remove('container_with-data');
 
         reader.onload = () => {
+            if (reader !== activeReader) return;
             try {
-                if (isMDX) {
+                if (binary) {
                     model = parseMDX(reader.result as ArrayBuffer);
                 } else {
                     model = parseMDL(reader.result as string);
@@ -57,10 +60,14 @@ document.addEventListener('DOMContentLoaded', function init () {
                 return;
             }
 
+            isMDX = binary;
             setModel(file.name);
         };
+        reader.onerror = () => {
+            if (reader === activeReader) showError(reader.error);
+        };
 
-        if (isMDX) {
+        if (binary) {
             reader.readAsArrayBuffer(file);
         } else {
             reader.readAsText(file);
@@ -124,7 +131,8 @@ document.addEventListener('DOMContentLoaded', function init () {
         editor.setScrollTop(0, monaco.editor.ScrollType.Immediate);
         editor.trigger('war3-model', 'editor.foldLevel2', null);
 
-        convertedName = filename.replace(/\.md(x|l)/i, '.' + (isMDX ? 'mdl' : 'mdx'));
+        const extension = isMDX ? '.mdl' : '.mdx';
+        convertedName = filename.replace(/\.md[xl]$/i, '') + extension;
 
         save.textContent = 'Save ' + convertedName;
     }

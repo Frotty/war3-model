@@ -343,6 +343,7 @@ export interface Attachment extends Node {
 
 export interface EventObject extends Node {
     EventTrack: Uint32Array;
+    GlobalSeqId?: number | null;
 }
 
 export enum CollisionShapeType {
